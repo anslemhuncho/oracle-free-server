@@ -2,7 +2,7 @@ name: Ask Oracle for the free server
 
 on:
   schedule:
-    - cron: "7,37 * * * *"   # every 30 minutes
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may start it a little late)
   workflow_dispatch:          # or run it by hand from the Actions tab
 
 concurrency:
@@ -17,7 +17,7 @@ permissions:
 jobs:
   retry:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,21 +36,15 @@ jobs:
           SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
       - name: Open an issue saying a server was created
         if: steps.retry.outputs.created_shape != ''
+        # The repo is public, so the issue has no IP or account details.
         run: |
           gh issue create --repo "$GITHUB_REPOSITORY" \
             --title "Oracle server created: $SHAPE" \
-            --body "Oracle created **$NAME** ($SHAPE) in af-johannesburg-1.
-
-          Public IP: \`${IP:-not ready yet, see the instance page in the Oracle console}\`
-
-          Next: point fmd-detect.duckdns.org at this IP, then sign in with \`ssh -i ~/.ssh/fmd-detect ubuntu@${IP:-IP}\` and run the install script.
-
-          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            --body "Oracle created **$NAME** ($SHAPE) in Johannesburg. Its public IP is on the instance page in the Oracle console (Compute, Instances)."
         env:
           GH_TOKEN: ${{ github.token }}
           SHAPE: ${{ steps.retry.outputs.created_shape }}
           NAME: ${{ steps.retry.outputs.created_name }}
-          IP: ${{ steps.retry.outputs.created_ip }}
       - name: Switch off once the Arm server exists
         if: steps.retry.outputs.done == 'true'
         run: gh workflow disable retry.yml --repo "$GITHUB_REPOSITORY"

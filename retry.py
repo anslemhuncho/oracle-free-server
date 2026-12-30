@@ -21,6 +21,10 @@ MICRO = "VM.Standard.E2.1.Micro"
 ARM_NAME = "fmd-detect-arm"
 MICRO_NAME = "fmd-detect"
 VCN_NAME = "fmd-detect-vcn"
+class SlowDown(Exception):
+    """Oracle answered 429: ask nothing more this run."""
+
+
 LIVE = {"PROVISIONING", "STARTING", "RUNNING", "STOPPING", "STOPPED"}
 
 
@@ -50,11 +54,11 @@ def check(cfg, key_text):
             real = ":".join(digest[i:i + 2] for i in range(0, 32, 2))
             if real != cfg["fingerprint"].lower():
                 problems.append(
-                    "OCI_FINGERPRINT doesn't match OCI_PRIVATE_KEY. The key's fingerprint is "
-                    f"{real}. Check that this is the key listed in Oracle under Tokens and "
-                    "keys, and that the fingerprint secret is that one.")
-        except ValueError as e:
-            problems.append(f"OCI_PRIVATE_KEY couldn't be read as a key ({e}).")
+                    "OCI_FINGERPRINT doesn't match OCI_PRIVATE_KEY. Check that the private key is "
+                    "the one listed in Oracle under Tokens and keys, and that the fingerprint "
+                    "secret was copied from that same key.")
+        except ValueError:
+            problems.append("OCI_PRIVATE_KEY couldn't be read as a key.")
     return problems
 
 
@@ -93,27 +97,14 @@ def finished():
     output("done", "true")
 
 
-def public_ip(compute, net, compartment, instance):
-    """Waits for the new server to start, then reads its public IP. Empty if it takes too long."""
-    try:
-        oci.wait_until(compute, compute.get_instance(instance.id), "lifecycle_state", "RUNNING",
-                       max_wait_seconds=420, max_interval_seconds=15)
-        for attachment in compute.list_vnic_attachments(compartment, instance_id=instance.id).data:
-            ip = net.get_vnic(attachment.vnic_id).data.public_ip
-            if ip:
-                return ip
-    except Exception as e:  # The server exists either way; the IP is also in the console.
-        say(f"Couldn't read the public IP yet ({e}).")
-    return ""
+def announce(instance, shape):
+    """Hands the workflow what it needs for the "Oracle server created" issue.
 
-
-def announce(compute, net, compartment, instance, shape):
-    """Hands the workflow what it needs to open the "Oracle server created" issue."""
-    ip = public_ip(compute, net, compartment, instance)
-    say(f"Public IP: {ip or 'not ready yet, see the Oracle console'}")
+    The repo is public, so nothing about the account goes in the issue or the
+    log: no IP, no OCIDs. The public IP is on the instance page in the console.
+    """
     output("created_shape", shape)
     output("created_name", instance.display_name)
-    output("created_ip", ip)
 
 
 def say(msg):
@@ -211,14 +202,13 @@ def launch(compute, compartment, domain, subnet, shape, name, ssh_key):
             say(f"{shape}: Oracle is out of capacity. Trying again next run.")
             return None
         if e.status == 429:
-            say(f"{shape}: Oracle asked us to slow down. Trying again next run.")
-            return None
+            say(f"{shape}: Oracle asked us to slow down. Stopping until the next run.")
+            raise SlowDown()
         if e.code == "LimitExceeded":
-            say(f"{shape}: Oracle says the free limit is used up ({e.message}).")
+            say(f"{shape}: Oracle says the free limit for this shape is used up.")
             return None
         raise
-    say(f"Created {name} ({shape}). It takes a minute or two to start; "
-        "its public IP is on the instance page in the Oracle console.")
+    say(f"Created {name} ({shape}). Its public IP is on the instance page in the Oracle console.")
     return instance
 
 
@@ -250,20 +240,28 @@ def main():
     domain = identity.list_availability_domains(compartment).data[0].name
     subnet = network(net, compartment)
 
-    arm = launch(compute, compartment, domain, subnet, ARM, ARM_NAME, ssh_key)
-    if arm:
-        announce(compute, net, compartment, arm, ARM)
-        finished()
-        return 0
-    if MICRO not in have:
-        time.sleep(60)  # Oracle limits how fast an account may ask for servers
-        micro = launch(compute, compartment, domain, subnet, MICRO, MICRO_NAME, ssh_key)
-        if micro:
-            announce(compute, net, compartment, micro, MICRO)
-    else:
-        say("The 1 GB server already exists; still waiting for an Arm one.")
+    try:
+        arm = launch(compute, compartment, domain, subnet, ARM, ARM_NAME, ssh_key)
+        if arm:
+            announce(arm, ARM)
+            finished()
+            return 0
+        if MICRO not in have:
+            time.sleep(60)  # Oracle limits how fast an account may ask for servers
+            micro = launch(compute, compartment, domain, subnet, MICRO, MICRO_NAME, ssh_key)
+            if micro:
+                announce(micro, MICRO)
+        else:
+            say("The 1 GB server already exists; still waiting for an Arm one.")
+    except SlowDown:
+        pass
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except oci.exceptions.ServiceError as e:
+        # The repo is public: give the status and code, not Oracle's full answer.
+        say(f"Oracle answered {e.status} {e.code} to {e.operation_name}. The run stops here.")
+        sys.exit(1)
