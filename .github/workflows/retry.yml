@@ -12,11 +12,12 @@ concurrency:
 permissions:
   contents: read
   actions: write   # lets it switch itself off once the Arm server exists
+  issues: write    # opens an issue when a server is created, which GitHub emails to you
 
 jobs:
   retry:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,6 +34,23 @@ jobs:
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
           OCI_REGION: ${{ vars.OCI_REGION }}
           SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
+      - name: Open an issue saying a server was created
+        if: steps.retry.outputs.created_shape != ''
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Oracle server created: $SHAPE" \
+            --body "Oracle created **$NAME** ($SHAPE) in af-johannesburg-1.
+
+          Public IP: \`${IP:-not ready yet, see the instance page in the Oracle console}\`
+
+          Next: point fmd-detect.duckdns.org at this IP, then sign in with \`ssh -i ~/.ssh/fmd-detect ubuntu@${IP:-IP}\` and run the install script.
+
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHAPE: ${{ steps.retry.outputs.created_shape }}
+          NAME: ${{ steps.retry.outputs.created_name }}
+          IP: ${{ steps.retry.outputs.created_ip }}
       - name: Switch off once the Arm server exists
         if: steps.retry.outputs.done == 'true'
         run: gh workflow disable retry.yml --repo "$GITHUB_REPOSITORY"

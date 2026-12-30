@@ -80,12 +80,40 @@ def config():
     return cfg
 
 
-def finished():
-    """Tells the workflow to switch itself off."""
+def output(name, value):
+    """Passes a value to the workflow's later steps."""
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a") as f:
-            f.write("done=true\n")
+            f.write(f"{name}={value}\n")
+
+
+def finished():
+    """Tells the workflow to switch itself off."""
+    output("done", "true")
+
+
+def public_ip(compute, net, compartment, instance):
+    """Waits for the new server to start, then reads its public IP. Empty if it takes too long."""
+    try:
+        oci.wait_until(compute, compute.get_instance(instance.id), "lifecycle_state", "RUNNING",
+                       max_wait_seconds=420, max_interval_seconds=15)
+        for attachment in compute.list_vnic_attachments(compartment, instance_id=instance.id).data:
+            ip = net.get_vnic(attachment.vnic_id).data.public_ip
+            if ip:
+                return ip
+    except Exception as e:  # The server exists either way; the IP is also in the console.
+        say(f"Couldn't read the public IP yet ({e}).")
+    return ""
+
+
+def announce(compute, net, compartment, instance, shape):
+    """Hands the workflow what it needs to open the "Oracle server created" issue."""
+    ip = public_ip(compute, net, compartment, instance)
+    say(f"Public IP: {ip or 'not ready yet, see the Oracle console'}")
+    output("created_shape", shape)
+    output("created_name", instance.display_name)
+    output("created_ip", ip)
 
 
 def say(msg):
@@ -222,12 +250,16 @@ def main():
     domain = identity.list_availability_domains(compartment).data[0].name
     subnet = network(net, compartment)
 
-    if launch(compute, compartment, domain, subnet, ARM, ARM_NAME, ssh_key):
+    arm = launch(compute, compartment, domain, subnet, ARM, ARM_NAME, ssh_key)
+    if arm:
+        announce(compute, net, compartment, arm, ARM)
         finished()
         return 0
     if MICRO not in have:
         time.sleep(60)  # Oracle limits how fast an account may ask for servers
-        launch(compute, compartment, domain, subnet, MICRO, MICRO_NAME, ssh_key)
+        micro = launch(compute, compartment, domain, subnet, MICRO, MICRO_NAME, ssh_key)
+        if micro:
+            announce(compute, net, compartment, micro, MICRO)
     else:
         say("The 1 GB server already exists; still waiting for an Arm one.")
     return 0

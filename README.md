@@ -6,7 +6,9 @@ Oracle's free servers are often "out of capacity", so a GitHub Action
 (1 OCPU, 6 GB), then the 1 GB one if there isn't one yet. Both are Always Free.
 It also makes the network (fmd-detect-vcn) with ports 22, 80 and 443 open.
 
-Once it gets the Arm server, the workflow switches itself off. While it runs
+When it creates a server it opens an issue titled "Oracle server created:" and
+the shape, with the public IP, and GitHub emails you about it. Once it gets the
+Arm server, the workflow switches itself off. While it runs
 it uses about 48 Actions minutes a day, so it fits GitHub's free allowance for
 private repos for the few days it usually needs.
 
