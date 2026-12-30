@@ -8,10 +8,12 @@ Run by .github/workflows/retry.yml every 30 minutes. Each run:
      the 1 GB one (VM.Standard.E2.1.Micro). Both are Always Free.
 "Out of capacity" is normal and ends the run quietly; any other error fails it.
 """
+import hashlib
 import os
 import sys
 
 import oci
+from cryptography.hazmat.primitives import serialization
 
 ARM = "VM.Standard.A1.Flex"
 MICRO = "VM.Standard.E2.1.Micro"
@@ -21,14 +23,58 @@ VCN_NAME = "fmd-detect-vcn"
 LIVE = {"PROVISIONING", "STARTING", "RUNNING", "STOPPING", "STOPPED"}
 
 
+def clean(name):
+    """A setting with stray spaces, quotes or a 'name=' prefix copied along."""
+    value = os.environ.get(name, "").strip().strip('"').strip("'").strip()
+    if "=" in value.split("\n")[0] and not value.startswith("-----"):
+        value = value.split("=", 1)[1].strip()
+    return value
+
+
+def check(cfg, key_text):
+    """Says which setting is wrong, since Oracle only answers 'signature failed'."""
+    problems = []
+    if not cfg["user"].startswith("ocid1.user."):
+        problems.append("OCI_USER_OCID should start with ocid1.user.")
+    if not cfg["tenancy"].startswith("ocid1.tenancy."):
+        problems.append("OCI_TENANCY_OCID should start with ocid1.tenancy.")
+    if "BEGIN" not in key_text or "PRIVATE KEY" not in key_text:
+        problems.append("OCI_PRIVATE_KEY should be the whole .pem file, BEGIN and END lines included.")
+    else:
+        try:
+            key = serialization.load_pem_private_key(key_text.encode(), password=None)
+            der = key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+            digest = hashlib.md5(der).hexdigest()
+            real = ":".join(digest[i:i + 2] for i in range(0, 32, 2))
+            if real != cfg["fingerprint"].lower():
+                problems.append(
+                    "OCI_FINGERPRINT doesn't match OCI_PRIVATE_KEY. The key's fingerprint is "
+                    f"{real}. Check that this is the key listed in Oracle under Tokens and "
+                    "keys, and that the fingerprint secret is that one.")
+        except ValueError as e:
+            problems.append(f"OCI_PRIVATE_KEY couldn't be read as a key ({e}).")
+    return problems
+
+
 def config():
+    key_text = clean("OCI_PRIVATE_KEY").replace("\\n", "\n").replace("\r", "")
+    # Oracle's download ends with an extra "OCI_API_KEY" line after the key.
+    if "-----END" in key_text:
+        end = key_text.index("-----END")
+        key_text = key_text[:key_text.index("-----", end + 8) + 5] + "\n"
     cfg = {
-        "user": os.environ["OCI_USER_OCID"],
-        "tenancy": os.environ["OCI_TENANCY_OCID"],
-        "fingerprint": os.environ["OCI_FINGERPRINT"],
-        "key_content": os.environ["OCI_PRIVATE_KEY"],
-        "region": os.environ.get("OCI_REGION") or "af-johannesburg-1",
+        "user": clean("OCI_USER_OCID"),
+        "tenancy": clean("OCI_TENANCY_OCID"),
+        "fingerprint": clean("OCI_FINGERPRINT"),
+        "key_content": key_text,
+        "region": clean("OCI_REGION") or "af-johannesburg-1",
     }
+    problems = check(cfg, key_text)
+    if problems:
+        for p in problems:
+            say(p)
+        sys.exit(1)
     oci.config.validate_config(cfg)
     return cfg
 
@@ -152,8 +198,17 @@ def main():
     net = oci.core.VirtualNetworkClient(cfg)
     identity = oci.identity.IdentityClient(cfg)
 
-    instances = [i for i in compute.list_instances(compartment).data
-                 if i.lifecycle_state in LIVE]
+    try:
+        instances = [i for i in compute.list_instances(compartment).data
+                     if i.lifecycle_state in LIVE]
+    except oci.exceptions.ServiceError as e:
+        if e.status == 401:
+            say("Oracle didn't accept the API key. The settings look well formed, so check "
+                "that OCI_USER_OCID is the user the key was added to and OCI_TENANCY_OCID "
+                "is the tenancy. A key added in the last few minutes can also take a "
+                "moment to work.")
+            return 1
+        raise
     have = {i.shape for i in instances}
     if ARM in have:
         say("The free Arm server already exists. Switching this workflow off.")
