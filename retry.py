@@ -11,6 +11,7 @@ Run by .github/workflows/retry.yml every 30 minutes. Each run:
 import hashlib
 import os
 import sys
+import time
 
 import oci
 from cryptography.hazmat.primitives import serialization
@@ -181,6 +182,9 @@ def launch(compute, compartment, domain, subnet, shape, name, ssh_key):
         if e.status == 500 and "capacity" in (e.message or "").lower():
             say(f"{shape}: Oracle is out of capacity. Trying again next run.")
             return None
+        if e.status == 429:
+            say(f"{shape}: Oracle asked us to slow down. Trying again next run.")
+            return None
         if e.code == "LimitExceeded":
             say(f"{shape}: Oracle says the free limit is used up ({e.message}).")
             return None
@@ -222,6 +226,7 @@ def main():
         finished()
         return 0
     if MICRO not in have:
+        time.sleep(60)  # Oracle limits how fast an account may ask for servers
         launch(compute, compartment, domain, subnet, MICRO, MICRO_NAME, ssh_key)
     else:
         say("The 1 GB server already exists; still waiting for an Arm one.")
