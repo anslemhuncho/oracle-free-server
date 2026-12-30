@@ -66,7 +66,7 @@ def config():
     cfg = {
         "user": clean("OCI_USER_OCID"),
         "tenancy": clean("OCI_TENANCY_OCID"),
-        "fingerprint": clean("OCI_FINGERPRINT"),
+        "fingerprint": clean("OCI_FINGERPRINT").lower(),
         "key_content": key_text,
         "region": clean("OCI_REGION") or "af-johannesburg-1",
     }
