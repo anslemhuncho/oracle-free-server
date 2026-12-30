@@ -2,7 +2,7 @@ name: Ask Oracle for the free server
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may start it a little late)
+    - cron: "*/5 * * * *"   # every 5 minutes (GitHub may start it a little late) until a server is free
   workflow_dispatch:          # or run it by hand from the Actions tab
 
 concurrency:
